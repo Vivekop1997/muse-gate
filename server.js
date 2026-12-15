@@ -62,7 +62,8 @@ const normalise = s => {
 
 // ---------- website ----------
 const ALL = (1 << cfg.accounts.length) - 1;
-const page = fs.readFileSync(path.join(DIR, 'index.html'), 'utf8');
+const page = fs.readFileSync(path.join(DIR, 'index.html'));
+const pageGz = require('node:zlib').gzipSync(page);
 const hits = new Map();
 setInterval(() => hits.clear(), 3600e3).unref();
 
@@ -72,10 +73,9 @@ function clientIp(req) {
   if (process.env.TRUST_PROXY !== '1' && !/^(::ffff:)?127\.|^::1$/.test(remote)) return remote;
   return (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || remote;
 }
-const getSession = req => {
-  const m = /(?:^|;\s*)gate=([a-f0-9]{32})/.exec(req.headers.cookie || '');
-  return m && q.session.get(m[1]);
-};
+const cookieId = req => /(?:^|;\s*)gate=([a-f0-9]{32})/.exec(req.headers.cookie || '')?.[1];
+const getSession = req => { const id = cookieId(req); return id && q.session.get(id); };
+const newCookie = (req, id) => `gate=${id}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax${req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}`;
 const state = s => ({
   site: cfg.siteName,
   accounts: cfg.accounts.map(({ name, handle }, i) => ({ name, handle, done: !!(s && s.opened & (1 << i)) })),
@@ -91,11 +91,16 @@ function handle(req, res) {
   };
   if (pathname === '/healthz') return res.end('ok');
   if (pathname === '/' && req.method === 'GET') {
-    res.writeHead(200, {
-      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache',
+    const gz = /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+    const headers = {
+      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', vary: 'accept-encoding',
       'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer',
-    });
-    return res.end(page);
+    };
+    if (gz) headers['content-encoding'] = 'gzip';
+    // Cookie goes out with the page, so quick taps on Follow all land on one visitor.
+    if (!cookieId(req)) headers['set-cookie'] = newCookie(req, crypto.randomBytes(16).toString('hex'));
+    res.writeHead(200, headers);
+    return res.end(gz ? pageGz : page);
   }
   const asset = /^\/assets\/(\w+\.(webp|woff2|webm))$/.exec(pathname);
   const file = asset && path.join(DIR, 'assets', asset[1]);
@@ -116,10 +121,9 @@ function handle(req, res) {
     const s = getSession(req);
     if (s) q.open.run(bit, s.id);
     else {
-      const id = crypto.randomBytes(16).toString('hex');
+      const known = cookieId(req), id = known || crypto.randomBytes(16).toString('hex');
       q.newSession.run(id, bit, Date.now());
-      const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
-      headers['set-cookie'] = `gate=${id}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax${secure}`;
+      if (!known) headers['set-cookie'] = newCookie(req, id);
     }
     res.writeHead(302, headers);
     return res.end();
