@@ -41,6 +41,8 @@ const q = {
   byCode: db.prepare('SELECT * FROM sessions WHERE code = ?'),
   user: db.prepare('SELECT * FROM users WHERE tg_id = ?'),
   claim: db.prepare('INSERT OR IGNORE INTO users (tg_id, username, name, access_code, verified_at) VALUES (?, ?, ?, ?, ?)'),
+  unjoin: db.prepare('UPDATE users SET joined_at = NULL WHERE tg_id = ? AND done_at IS NULL'),
+  forget: db.prepare('DELETE FROM users WHERE tg_id = ?'),
   joined: db.prepare('UPDATE users SET joined_at = ? WHERE tg_id = ? AND joined_at IS NULL'),
   finish: db.prepare('UPDATE OR IGNORE users SET muse_code = ?, done_at = ? WHERE tg_id = ? AND muse_code IS NULL'),
   stats: db.prepare(`SELECT (SELECT count(*) FROM sessions WHERE code IS NOT NULL) codes, count(*) verified,
@@ -215,6 +217,10 @@ async function onMessage(m) {
       const s = q.stats.get();
       return say(id, `Codes generated: ${s.codes}\nVerified in bot: ${s.verified}\nJoined channel: ${s.joined}\nCompleted: ${s.done}`);
     }
+    if (text === '/reset') { // lets an admin test as a new user; only touches their own record
+      q.forget.run(id);
+      return say(id, 'Your own progress is cleared. Send /start to test as a new user.');
+    }
     if (text === '/export') {
       const form = new FormData();
       form.set('chat_id', String(id));
@@ -239,11 +245,14 @@ async function onMessage(m) {
     return ask.join(id);
   }
   if (u.done_at) return ask.done(id);
+  // A website code pasted again always leads back to the join step.
+  const again = normalise(input);
+  if (again && q.byCode.get(again)) {
+    q.unjoin.run(id);
+    return ask.join(id);
+  }
   if (!u.joined_at) return checkJoin(id);
 
-  // Any website code pasted again here: they are past that step, so just point at the next one.
-  const again = normalise(input);
-  if (again && q.byCode.get(again)) return ask.muse(id, "✅ Your access code is verified, you don't need it anymore.");
   const muse = input.toUpperCase();
   if (!MUSE_RE.test(muse)) return say(id, "That doesn't look like a Muse code. It's 6 letters and numbers, like AB12CD. Paste only the code.");
   if (!await inChannel(id)) return say(id, 'You left the channel. Join again, then paste your Muse code.', {

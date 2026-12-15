@@ -87,7 +87,8 @@ test('full flow, pasted code', async () => {
   assert.match(await msg(10, 'AQ3JTQ'), /haven't joined/);
   members.add(10);
   assert.match(await tap(10), /paste your Muse invite code/);
-  assert.match(await msg(10, code), /don't need it anymore[\s\S]*paste your Muse invite code/);
+  assert.match(await msg(10, code), /join our Telegram channel/);
+  assert.match(await tap(10), /paste your Muse invite code/);
   assert.match(await msg(10, 'not a code'), /doesn't look like/);
   members.delete(10);
   assert.match(await msg(10, 'AQ3JTQ'), /left the channel/);
@@ -131,4 +132,14 @@ test('static copy on another address works with ?s= and no cookies', async () =>
   assert.equal(r.status, 200);
   assert.equal(r.headers.get('access-control-allow-origin'), 'https://kawai-muse-code.surge.sh');
   assert.equal((await fetch(BASE + '/api/state', { headers: { origin: 'https://evil.example' } })).headers.get('access-control-allow-origin'), null);
+});
+
+test('/reset lets an admin start over, and does nothing for others', async () => {
+  const code = await getCode();
+  members.add(1);
+  assert.match(await msg(1, code), /join our Telegram channel/);
+  assert.match(await tap(1), /paste your Muse invite code/);
+  assert.match(await msg(1, '/reset'), /cleared/);
+  assert.match(await msg(1, code), /join our Telegram channel/);
+  assert.match(await msg(10, '/reset'), /All done/);
 });
