@@ -1,0 +1,310 @@
+// Muse gate: website (follow 3 accounts -> access code) + Telegram bot (code -> join channel -> Muse code).
+// One process, no dependencies. Node 22.13+ (node:sqlite).
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
+
+const DIR = __dirname;
+try { process.loadEnvFile(path.join(DIR, '.env')); } catch { /* no .env yet: website-only mode */ }
+
+const cfg = JSON.parse(fs.readFileSync(process.env.GATE_CONFIG || path.join(DIR, 'config.json'), 'utf8'));
+const PORT = Number(process.env.PORT || cfg.port);
+const TOKEN = process.env.BOT_TOKEN || '';
+const API = process.env.TELEGRAM_API || 'https://api.telegram.org';
+const ADMINS = new Set((process.env.ADMIN_IDS || '').split(',').map(s => s.trim()).filter(Boolean));
+const MUSE_RE = new RegExp(cfg.museCodePattern);
+const CODES_PER_HOUR = 30; // per IP; generous because mobile carriers share IPs
+let botUsername = '';
+
+// ---------- storage ----------
+const DB_FILE = process.env.GATE_DB || path.join(DIR, 'data', 'gate.db');
+fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+const db = new DatabaseSync(DB_FILE);
+db.exec(`
+  CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY, opened INTEGER NOT NULL DEFAULT 0, code TEXT UNIQUE, created INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS users (
+    tg_id INTEGER PRIMARY KEY, username TEXT, name TEXT,
+    access_code TEXT NOT NULL UNIQUE, verified_at INTEGER NOT NULL,
+    joined_at INTEGER, muse_code TEXT UNIQUE, done_at INTEGER);
+`);
+const q = {
+  session: db.prepare('SELECT * FROM sessions WHERE id = ?'),
+  newSession: db.prepare('INSERT INTO sessions (id, opened, created) VALUES (?, ?, ?)'),
+  open: db.prepare('UPDATE sessions SET opened = opened | ? WHERE id = ?'),
+  setCode: db.prepare('UPDATE sessions SET code = ? WHERE id = ? AND code IS NULL'),
+  byCode: db.prepare('SELECT * FROM sessions WHERE code = ?'),
+  user: db.prepare('SELECT * FROM users WHERE tg_id = ?'),
+  claim: db.prepare('INSERT OR IGNORE INTO users (tg_id, username, name, access_code, verified_at) VALUES (?, ?, ?, ?, ?)'),
+  joined: db.prepare('UPDATE users SET joined_at = ? WHERE tg_id = ? AND joined_at IS NULL'),
+  finish: db.prepare('UPDATE OR IGNORE users SET muse_code = ?, done_at = ? WHERE tg_id = ? AND muse_code IS NULL'),
+  stats: db.prepare(`SELECT (SELECT count(*) FROM sessions WHERE code IS NOT NULL) codes, count(*) verified,
+    count(joined_at) joined, count(done_at) done FROM users`),
+  all: db.prepare('SELECT * FROM users ORDER BY verified_at'),
+};
+
+// ---------- access codes ----------
+const ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'; // no 0/O/1/I/L
+const newCode = () => {
+  const c = Array.from({ length: 8 }, () => ALPHABET[crypto.randomInt(ALPHABET.length)]).join('');
+  return `${c.slice(0, 4)}-${c.slice(4)}`;
+};
+// Accepts "abcd-efgh", "ABCDEFGH", "abcd efgh"
+const normalise = s => {
+  const c = s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return c.length === 8 ? `${c.slice(0, 4)}-${c.slice(4)}` : null;
+};
+
+// ---------- website ----------
+const ALL = (1 << cfg.accounts.length) - 1;
+const page = fs.readFileSync(path.join(DIR, 'index.html'), 'utf8');
+const hits = new Map();
+setInterval(() => hits.clear(), 3600e3).unref();
+
+function clientIp(req) {
+  const remote = req.socket.remoteAddress || '';
+  // Only believe a forwarded IP from a local proxy, or when the host always puts one in front (TRUST_PROXY=1).
+  if (process.env.TRUST_PROXY !== '1' && !/^(::ffff:)?127\.|^::1$/.test(remote)) return remote;
+  return (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || remote;
+}
+const getSession = req => {
+  const m = /(?:^|;\s*)gate=([a-f0-9]{32})/.exec(req.headers.cookie || '');
+  return m && q.session.get(m[1]);
+};
+const state = s => ({
+  site: cfg.siteName,
+  accounts: cfg.accounts.map(({ name, handle }, i) => ({ name, handle, done: !!(s && s.opened & (1 << i)) })),
+  code: s?.code || null,
+  bot: botUsername || null,
+});
+
+function handle(req, res) {
+  const { pathname } = new URL(req.url, 'http://x');
+  const json = (code, body) => {
+    res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(body));
+  };
+  if (pathname === '/healthz') return res.end('ok');
+  if (pathname === '/' && req.method === 'GET') {
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache',
+      'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer',
+    });
+    return res.end(page);
+  }
+  const asset = /^\/assets\/(\w+\.(webp|woff2))$/.exec(pathname);
+  const file = asset && path.join(DIR, 'assets', asset[1]);
+  if (file && fs.existsSync(file)) {
+    res.writeHead(200, { 'content-type': asset[2] === 'webp' ? 'image/webp' : 'font/woff2', 'cache-control': 'public, max-age=604800' });
+    return res.end(fs.readFileSync(file));
+  }
+  if (pathname === '/api/state') return json(200, state(getSession(req)));
+
+  // Records that the visitor opened this account, then sends them to X's follow screen.
+  const f = /^\/follow\/(\d)$/.exec(pathname);
+  if (f && req.method === 'GET' && cfg.accounts[f[1]]) {
+    const bit = 1 << Number(f[1]);
+    const headers = {
+      location: `https://x.com/intent/follow?screen_name=${encodeURIComponent(cfg.accounts[f[1]].handle)}`,
+      'cache-control': 'no-store',
+    };
+    const s = getSession(req);
+    if (s) q.open.run(bit, s.id);
+    else {
+      const id = crypto.randomBytes(16).toString('hex');
+      q.newSession.run(id, bit, Date.now());
+      const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+      headers['set-cookie'] = `gate=${id}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax${secure}`;
+    }
+    res.writeHead(302, headers);
+    return res.end();
+  }
+
+  if (pathname === '/api/code' && req.method === 'POST') {
+    const s = getSession(req);
+    if (!s || (s.opened & ALL) !== ALL) return json(403, { error: 'Follow all the accounts first.' });
+    if (!s.code) {
+      const ip = clientIp(req), n = (hits.get(ip) || 0) + 1;
+      if (n > CODES_PER_HOUR) return json(429, { error: 'Too many codes from this network. Try again in an hour.' });
+      hits.set(ip, n);
+      q.setCode.run(newCode(), s.id);
+    }
+    return json(200, state(q.session.get(s.id)));
+  }
+  json(404, { error: 'Not found' });
+}
+
+// ---------- Telegram ----------
+async function tg(method, body, retry = true) {
+  const isForm = body instanceof FormData;
+  const r = await fetch(`${API}/bot${TOKEN}/${method}`, {
+    method: 'POST',
+    headers: isForm ? undefined : { 'content-type': 'application/json' },
+    body: isForm ? body : JSON.stringify(body || {}),
+    signal: AbortSignal.timeout(40e3),
+  });
+  const j = await r.json();
+  if (j.ok) return j.result;
+  const wait = j.parameters?.retry_after;
+  if (wait && retry && wait <= 30) {
+    await new Promise(ok => setTimeout(ok, wait * 1000));
+    return tg(method, body, false);
+  }
+  throw new Error(`${method}: ${j.description}`);
+}
+const say = (chat_id, text, reply_markup) => tg('sendMessage', { chat_id, text, reply_markup, link_preview_options: { is_disabled: true } });
+
+async function inChannel(id) {
+  const m = await tg('getChatMember', { chat_id: cfg.channel, user_id: id });
+  return ['creator', 'administrator', 'member'].includes(m.status) || (m.status === 'restricted' && m.is_member);
+}
+
+const ask = {
+  code: id => say(id, 'Welcome! Paste the access code you got on the website.\n\nIt looks like this: ABCD-2345'),
+  join: id => say(id, '✅ Access code verified.\n\nNext, join our Telegram channel, then tap "I\'ve joined".', {
+    inline_keyboard: [[{ text: 'Join channel', url: cfg.channelUrl }], [{ text: "I've joined", callback_data: 'joined' }]],
+  }),
+  muse: id => say(id, '✅ You\'re in the channel.\n\nLast step: paste your Muse invite code here.\n\nTo find it, open the Muse app or muse.ai, tap Invite Friends in the menu and copy the code. It looks like this: AB12CD'),
+  done: id => say(id, '🎉 All done! We got your Muse code. Nothing else to do.'),
+};
+// Puts the user back at whichever step they are on.
+const resume = (id, u) => !u ? ask.code(id) : u.done_at ? ask.done(id) : u.joined_at ? ask.muse(id) : ask.join(id);
+
+async function passJoin(id) {
+  if (q.joined.run(Date.now(), id).changes) await ask.muse(id);
+}
+
+const cell = v => {
+  let s = v == null ? '' : String(v);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; // names are user-controlled: stop spreadsheet formulas
+  return `"${s.replaceAll('"', '""')}"`;
+};
+function csv() {
+  const t = ms => ms ? new Date(ms).toISOString() : '';
+  const rows = q.all.all().map(u => [u.tg_id, u.username, u.name, u.access_code, u.muse_code, t(u.verified_at), t(u.joined_at), t(u.done_at)]);
+  return [['telegram_id', 'username', 'name', 'access_code', 'muse_code', 'verified', 'joined', 'completed'], ...rows]
+    .map(r => r.map(cell).join(',')).join('\n');
+}
+
+async function onMessage(m) {
+  if (m.chat.type !== 'private') return;
+  const id = m.from.id, text = (m.text || '').trim();
+
+  if (text === '/id') return say(id, String(id));
+  if (ADMINS.has(String(id))) {
+    if (text === '/stats') {
+      const s = q.stats.get();
+      return say(id, `Codes generated: ${s.codes}\nVerified in bot: ${s.verified}\nJoined channel: ${s.joined}\nCompleted: ${s.done}`);
+    }
+    if (text === '/export') {
+      const form = new FormData();
+      form.set('chat_id', String(id));
+      form.set('document', new Blob([csv()], { type: 'text/csv' }), 'muse-codes.csv');
+      return tg('sendDocument', form);
+    }
+  }
+
+  const u = q.user.get(id);
+  // The website button opens t.me/bot?start=CODE, so "/start CODE" is the same as pasting it.
+  const start = /^\/start(?:\s+(.+))?$/.exec(text);
+  if (u && start) return resume(id, u);
+  const input = start ? start[1] : text;
+  if (!input) return resume(id, u);
+
+  if (!u) {
+    const code = normalise(input);
+    if (!code || !q.byCode.get(code)) return say(id, "That code isn't right. Copy it from the website and paste it here.");
+    const name = [m.from.first_name, m.from.last_name].filter(Boolean).join(' ');
+    if (!q.claim.run(id, m.from.username || null, name, code, Date.now()).changes)
+      return say(id, 'That code was already used by someone else. Each person needs their own code from the website.');
+    if (await inChannel(id).catch(() => false)) return passJoin(id); // already a member: skip the step
+    return ask.join(id);
+  }
+  if (u.done_at) return ask.done(id);
+  if (!u.joined_at) return checkJoin(id);
+
+  if (normalise(input) === u.access_code) return say(id, "That's your access code, and it's already verified. Now paste your Muse code.");
+  const muse = input.toUpperCase();
+  if (!MUSE_RE.test(muse)) return say(id, "That doesn't look like a Muse code. It's 6 letters and numbers, like AB12CD. Paste only the code.");
+  if (!await inChannel(id)) return say(id, 'You left the channel. Join again, then paste your Muse code.', {
+    inline_keyboard: [[{ text: 'Join channel', url: cfg.channelUrl }]],
+  });
+  if (!q.finish.run(muse, Date.now(), id).changes) return say(id, 'That Muse code was already submitted. Paste your own code.');
+  return ask.done(id);
+}
+
+async function checkJoin(id) {
+  if (await inChannel(id)) return passJoin(id);
+  return say(id, "You haven't joined the channel yet. Join it, then tap \"I've joined\".", {
+    inline_keyboard: [[{ text: 'Join channel', url: cfg.channelUrl }], [{ text: "I've joined", callback_data: 'joined' }]],
+  });
+}
+
+async function onUpdate(up) {
+  const id = up.message?.from?.id || up.callback_query?.from.id;
+  try {
+    if (up.message) return await onMessage(up.message);
+    if (up.callback_query) {
+      tg('answerCallbackQuery', { callback_query_id: up.callback_query.id }).catch(() => {});
+      const u = q.user.get(id);
+      return await (u && !u.joined_at ? checkJoin(id) : resume(id, u));
+    }
+    if (up.chat_member) { // joined the channel: move them on without another tap
+      const c = up.chat_member, uid = c.new_chat_member.user.id, u = q.user.get(uid);
+      const ours = `@${c.chat.username}`.toLowerCase() === cfg.channel.toLowerCase() || String(c.chat.id) === cfg.channel;
+      if (ours && u && !u.joined_at && await inChannel(uid)) await passJoin(uid);
+    }
+  } catch (e) {
+    console.error('[bot]', e.message);
+    if (id) await say(id, 'Something went wrong on our side. Please try again in a minute.').catch(() => {});
+  }
+}
+
+// One user's updates run in order; different users run side by side.
+function dispatch(updates) {
+  const lanes = new Map();
+  for (const up of updates) {
+    const key = (up.message?.from || up.callback_query?.from || up.chat_member?.new_chat_member.user)?.id;
+    lanes.set(key, (lanes.get(key) || Promise.resolve()).then(() => onUpdate(up)));
+  }
+  return Promise.all(lanes.values());
+}
+
+async function runBot() {
+  if (!TOKEN) return console.warn('[bot] no BOT_TOKEN in .env: website only');
+  let offset = 0, checked = false;
+  for (;;) {
+    try {
+      if (!checked) {
+        const me = await tg('getMe');
+        botUsername = me.username;
+        console.log(`[bot] running as @${me.username}`);
+        checked = true;
+        try {
+          const m = await tg('getChatMember', { chat_id: cfg.channel, user_id: me.id });
+          if (m.status !== 'administrator') throw new Error(`bot is "${m.status}"`);
+          console.log(`[bot] admin in ${cfg.channel}`);
+        } catch (e) {
+          console.error(`[bot] PROBLEM: make the bot an admin of ${cfg.channel}, or joins can't be checked (${e.message})`);
+        }
+      }
+      const ups = await tg('getUpdates', { offset, timeout: 25, allowed_updates: ['message', 'callback_query', 'chat_member'] });
+      if (ups.length) { await dispatch(ups); offset = ups.at(-1).update_id + 1; }
+    } catch (e) {
+      console.error('[bot]', e.message);
+      await new Promise(ok => setTimeout(ok, 3000));
+    }
+  }
+}
+
+http.createServer((req, res) => {
+  try { handle(req, res); } catch (e) {
+    console.error('[web]', e.message);
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  }
+}).listen(PORT, process.env.HOST, () => console.log(`[web] http://localhost:${PORT}/`));
+runBot();
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(0)); // needed as PID 1 in Docker

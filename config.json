@@ -1,0 +1,11 @@
+{
+  "port": 3081,
+  "accounts": [
+    { "name": "Kawai", "handle": "kawaidgaf" },
+    { "name": "Rivon", "handle": "Rivonn" },
+    { "name": "Draven", "handle": "itsjdraven" }
+  ],
+  "channel": "@kaw_aiiii",
+  "channelUrl": "https://t.me/kaw_aiiii",
+  "museCodePattern": "^[A-Z0-9]{6}$"
+}

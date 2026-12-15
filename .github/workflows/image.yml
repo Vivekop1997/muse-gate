@@ -1,0 +1,24 @@
+name: image
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: node --version && node --test test/e2e.test.js
+      - name: Build, check it starts, push
+        run: |
+          IMG=ghcr.io/${GITHUB_REPOSITORY,,}:latest
+          docker build -t "$IMG" .
+          docker run -d --name t -p 3081:3081 "$IMG"
+          sleep 4
+          curl -fsS http://localhost:3081/healthz || { docker logs t; exit 1; }
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMG"
