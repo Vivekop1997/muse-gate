@@ -54,16 +54,21 @@ const tap = id => push(id, { callback_query: { id: 'q', from: { id }, data: 'joi
 
 async function getCode() {
   let cookie = '';
-  for (const i of [0, 1, 2]) {
-    if (cookie) assert.equal((await fetch(BASE + '/api/code', { method: 'POST', headers: { cookie } })).status, 403);
-    const r = await fetch(`${BASE}/follow/${i}`, { redirect: 'manual', headers: { cookie } });
-    assert.match(r.headers.get('location'), /^https:\/\/x\.com\/intent\/follow\?screen_name=(kawaidgaf|Rivonn|itsjdraven)$/);
-    cookie ||= r.headers.get('set-cookie').split(';')[0];
-  }
-  const gen = () => fetch(BASE + '/api/code', { method: 'POST', headers: { cookie } }).then(r => r.json());
-  const { code } = await gen();
+  const gen = () => fetch(BASE + '/api/code', { method: 'POST', headers: { cookie } });
+  const followAll = async () => {
+    for (const i of [0, 1, 2]) {
+      if (cookie) assert.equal((await gen()).status, 403);
+      const r = await fetch(`${BASE}/follow/${i}`, { redirect: 'manual', headers: { cookie } });
+      assert.match(r.headers.get('location'), /^https:\/\/x\.com\/intent\/follow\?screen_name=(kawaidgaf|Rivonn|itsjdraven)$/);
+      cookie ||= r.headers.get('set-cookie').split(';')[0];
+    }
+  };
+  await followAll();
+  assert.equal((await gen()).status, 409, 'first try is sent back');
+  await followAll();
+  const { code } = await (await gen()).json();
   assert.match(code, /^[2-9A-Z]{4}-[2-9A-Z]{4}$/);
-  assert.equal((await gen()).code, code, 'same visitor keeps the same code');
+  assert.equal((await (await gen()).json()).code, code, 'same visitor keeps the same code');
   return code;
 }
 
@@ -91,6 +96,13 @@ test('full flow, pasted code', async () => {
   assert.match(await msg(10, '/start'), /All done/);
 });
 
+test('someone already in the channel still sees the join step', async () => {
+  const code = await getCode();
+  members.add(40);
+  assert.match(await msg(40, code), /join our Telegram channel/);
+  assert.match(await tap(40), /paste your Muse invite code/);
+});
+
 test('deep link, auto-advance on join, duplicate Muse code', async () => {
   const code = await getCode();
   assert.match(await msg(20, `/start ${code}`), /join our Telegram channel/);
@@ -101,7 +113,7 @@ test('deep link, auto-advance on join, duplicate Muse code', async () => {
 });
 
 test('admin commands are admin only, CSV is formula-safe', async () => {
-  assert.match(await msg(1, '/stats'), /Codes generated: 2\nVerified in bot: 2\nJoined channel: 2\nCompleted: 2/);
+  assert.match(await msg(1, '/stats'), /Codes generated: 3\nVerified in bot: 3\nJoined channel: 3\nCompleted: 2/);
   assert.match(await msg(30, '/stats'), /isn't right/);
   queue.push({ update_id: uid++, message: { chat: { id: 1, type: 'private' }, from: { id: 1 }, text: '/export' } });
   for (let i = 0; i < 100 && !csv; i++) await sleep(30);

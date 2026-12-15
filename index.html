@@ -32,6 +32,8 @@ ul{list-style:none;padding:0;display:grid;gap:8px}
 .code{font-size:clamp(36px,11.5vw,48px);line-height:1;font-weight:500;letter-spacing:.02em;text-align:center;white-space:nowrap;padding:28px 8px;border-radius:20px;background:var(--card);border:1px solid var(--line);user-select:all;-webkit-user-select:all}
 .note{color:var(--muted);font-size:14px;margin-top:14px;text-align:center}
 .err{color:#ff8a7e;margin-top:12px;text-align:center}
+.err img{width:38px;height:auto;vertical-align:-10px;margin-right:6px}
+.btn.wait{background:var(--card);color:var(--muted)}
 .scene{margin-top:auto;position:relative;width:100%;display:flex;justify-content:center;overflow:hidden;padding:0 12px}
 .girl{display:block;width:min(88vw,360px,max(200px,44svh));height:auto;margin-bottom:20px}
 .clouds{position:absolute;bottom:0;left:50%;transform:translateX(-50%);display:flex;height:calc(var(--cloud)*.5);pointer-events:none}
@@ -42,6 +44,8 @@ ul{list-style:none;padding:0;display:grid;gap:8px}
  .girl{animation:up .9s var(--ease) both}
  .clouds img{animation:up 1s .15s var(--ease) both}
  .reveal{animation:up .5s var(--ease)}
+ .wiggle{animation:wiggle .6s ease-in-out}
+ @keyframes wiggle{12%{transform:translateX(-12px) rotate(-.8deg)}26%{transform:translateX(11px) rotate(.8deg)}40%{transform:translateX(-9px) rotate(-.5deg)}54%{transform:translateX(8px) rotate(.5deg)}68%{transform:translateX(-5px)}82%{transform:translateX(4px)}}
  @keyframes up{from{opacity:0;transform:translateY(40px)}}
 }
 </style>
@@ -67,12 +71,14 @@ ul{list-style:none;padding:0;display:grid;gap:8px}
 <script>
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
-let busy = false;
+let busy = false, missing = 0, sticky = false;
 for (let i = 0; i < 14; i++) { const c = el('img'); c.src = '/assets/cloud.webp'; c.alt = ''; $('clouds').append(c); }
 
+const READY = 'I followed all 3, get my code';
 function render(s) {
   const n = s.accounts.length, left = s.accounts.filter(a => !a.done).length;
-  $('err').hidden = true;
+  if (s.code || !left) sticky = false;
+  if (!sticky) $('err').hidden = true;
   $('title').textContent = s.code ? 'Your access code is ready' : `Follow all ${n} to get your access code`;
   $('lede').textContent = s.code ? 'Tap the button, then paste the code in the bot.' : 'Tap Follow on each one, then come back here.';
   $('list').hidden = !!s.code;
@@ -86,8 +92,10 @@ function render(s) {
     return li;
   }));
   $('gen').hidden = !!s.code;
-  $('gen').disabled = left > 0;
-  $('gen').textContent = left ? `${n - left}/${n} followed` : 'Generate access code';
+  missing = left;
+  $('gen').disabled = false;
+  $('gen').classList.toggle('wait', left > 0);
+  $('gen').textContent = left ? `${n - left}/${n} followed` : READY;
   if (s.code) {
     if ($('ready').hidden) $('ready').className = 'reveal';
     $('ready').hidden = false;
@@ -97,18 +105,30 @@ function render(s) {
     $('note').textContent = s.bot ? 'Works once, for one Telegram account.' : 'The bot is offline right now. Keep this code and check back soon.';
   }
 }
-function fail(m) { $('err').textContent = m; $('err').hidden = false; }
+function fail(m, sad) {
+  $('err').textContent = m; $('err').hidden = false;
+  if (sad) { const i = el('img'); i.src = '/assets/sad.webp'; i.alt = ''; $('err').prepend(i); }
+}
+function wiggle() {
+  for (const e of [$('title'), $('list'), $('gen')]) { e.classList.remove('wiggle'); void e.offsetWidth; e.classList.add('wiggle'); }
+  navigator.vibrate?.([90, 60, 90, 60, 140]);
+}
 async function load() {
   if (busy) return;
   try { render(await (await fetch('/api/state')).json()); }
   catch { fail("Couldn't connect. Check your internet and reload."); }
 }
 $('gen').onclick = async () => {
-  const again = m => { $('gen').disabled = false; $('gen').textContent = 'Generate access code'; fail(m); };
-  busy = true; $('gen').disabled = true; $('gen').textContent = 'Generating';
+  if (missing) { sticky = true; wiggle(); return fail(`Follow ${missing} more first.`, true); }
+  const again = m => { $('gen').disabled = false; $('gen').textContent = READY; fail(m); };
+  busy = true; $('gen').disabled = true; $('gen').textContent = 'Checking';
   try {
     const r = await fetch('/api/code', { method: 'POST' }), j = await r.json();
-    r.ok ? render(j) : again(j.error);
+    if (r.ok) render(j);
+    else if (j.retry) {
+      render(await (await fetch('/api/state')).json());
+      sticky = true; fail(j.error, true); wiggle();
+    } else again(j.error);
   } catch { again("Couldn't connect. Try again."); }
   busy = false;
 };

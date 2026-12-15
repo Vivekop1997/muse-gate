@@ -30,7 +30,10 @@ db.exec(`
     access_code TEXT NOT NULL UNIQUE, verified_at INTEGER NOT NULL,
     joined_at INTEGER, muse_code TEXT UNIQUE, done_at INTEGER);
 `);
+if (!db.prepare('PRAGMA table_info(sessions)').all().some(c => c.name === 'tried'))
+  db.exec('ALTER TABLE sessions ADD COLUMN tried INTEGER NOT NULL DEFAULT 0');
 const q = {
+  retry: db.prepare('UPDATE sessions SET opened = 0, tried = 1 WHERE id = ?'),
   session: db.prepare('SELECT * FROM sessions WHERE id = ?'),
   newSession: db.prepare('INSERT INTO sessions (id, opened, created) VALUES (?, ?, ?)'),
   open: db.prepare('UPDATE sessions SET opened = opened | ? WHERE id = ?'),
@@ -125,6 +128,11 @@ function handle(req, res) {
   if (pathname === '/api/code' && req.method === 'POST') {
     const s = getSession(req);
     if (!s || (s.opened & ALL) !== ALL) return json(403, { error: 'Follow all the accounts first.' });
+    // X gives us no way to check follows, so everyone is sent round once more before getting a code.
+    if (!s.code && !s.tried) {
+      q.retry.run(s.id);
+      return json(409, { error: "We couldn't confirm your follows. Follow all 3 and stay following, then try again.", retry: true });
+    }
     if (!s.code) {
       const ip = clientIp(req), n = (hits.get(ip) || 0) + 1;
       if (n > CODES_PER_HOUR) return json(429, { error: 'Too many codes from this network. Try again in an hour.' });
@@ -164,7 +172,7 @@ async function inChannel(id) {
 const ask = {
   code: id => say(id, 'Welcome! Paste the access code you got on the website.\n\nIt looks like this: ABCD-2345'),
   join: id => say(id, '✅ Access code verified.\n\nNext, join our Telegram channel, then tap "I\'ve joined".', {
-    inline_keyboard: [[{ text: 'Join channel', url: cfg.channelUrl }], [{ text: "I've joined", callback_data: 'joined' }]],
+    inline_keyboard: [[{ text: '📢 Join channel', url: cfg.channelUrl }], [{ text: "✅ I've joined", callback_data: 'joined' }]],
   }),
   muse: (id, intro = '✅ Access code verified and you\'re in the channel.') => say(id, intro + '\n\nLast step: paste your Muse invite code here. This is a different code, from the Muse app.\n\nTo get it, open the Muse app or muse.ai, tap Invite Friends in the menu and copy the code. It looks like this: AB12CD'),
   done: id => say(id, '🎉 All done! We got your Muse code. Nothing else to do.'),
@@ -219,7 +227,6 @@ async function onMessage(m) {
     const name = [m.from.first_name, m.from.last_name].filter(Boolean).join(' ');
     if (!q.claim.run(id, m.from.username || null, name, code, Date.now()).changes)
       return say(id, 'That code was already used by someone else. Each person needs their own code from the website.');
-    if (await inChannel(id).catch(() => false)) return passJoin(id); // already a member: skip the step
     return ask.join(id);
   }
   if (u.done_at) return ask.done(id);
