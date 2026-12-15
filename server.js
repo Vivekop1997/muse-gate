@@ -166,7 +166,7 @@ const ask = {
   join: id => say(id, '✅ Access code verified.\n\nNext, join our Telegram channel, then tap "I\'ve joined".', {
     inline_keyboard: [[{ text: 'Join channel', url: cfg.channelUrl }], [{ text: "I've joined", callback_data: 'joined' }]],
   }),
-  muse: id => say(id, '✅ You\'re in the channel.\n\nLast step: paste your Muse invite code here.\n\nTo find it, open the Muse app or muse.ai, tap Invite Friends in the menu and copy the code. It looks like this: AB12CD'),
+  muse: (id, intro = '✅ Access code verified and you\'re in the channel.') => say(id, intro + '\n\nLast step: paste your Muse invite code here. This is a different code, from the Muse app.\n\nTo get it, open the Muse app or muse.ai, tap Invite Friends in the menu and copy the code. It looks like this: AB12CD'),
   done: id => say(id, '🎉 All done! We got your Muse code. Nothing else to do.'),
 };
 // Puts the user back at whichever step they are on.
@@ -207,7 +207,7 @@ async function onMessage(m) {
   }
 
   const u = q.user.get(id);
-  // The website button opens t.me/bot?start=CODE, so "/start CODE" is the same as pasting it.
+  // "/start CODE" (a t.me/bot?start=CODE link) is the same as pasting the code.
   const start = /^\/start(?:\s+(.+))?$/.exec(text);
   if (u && start) return resume(id, u);
   const input = start ? start[1] : text;
@@ -225,7 +225,9 @@ async function onMessage(m) {
   if (u.done_at) return ask.done(id);
   if (!u.joined_at) return checkJoin(id);
 
-  if (normalise(input) === u.access_code) return say(id, "That's your access code, and it's already verified. Now paste your Muse code.");
+  // Any website code pasted again here: they are past that step, so just point at the next one.
+  const again = normalise(input);
+  if (again && q.byCode.get(again)) return ask.muse(id, "✅ Your access code is verified, you don't need it anymore.");
   const muse = input.toUpperCase();
   if (!MUSE_RE.test(muse)) return say(id, "That doesn't look like a Muse code. It's 6 letters and numbers, like AB12CD. Paste only the code.");
   if (!await inChannel(id)) return say(id, 'You left the channel. Join again, then paste your Muse code.', {

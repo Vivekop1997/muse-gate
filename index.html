@@ -54,7 +54,7 @@ ul{list-style:none;padding:0;display:grid;gap:8px}
   <button class="btn" id="gen" disabled>Loading</button>
   <div id="ready" hidden>
     <p class="code" id="code"></p>
-    <a class="btn" id="bot" target="_blank" rel="noopener">Open Telegram bot</a>
+    <a class="btn" id="bot" target="_blank" rel="noopener">Copy code and open bot</a>
     <button class="btn plain" id="copy">Copy code</button>
     <p class="note" id="note"></p>
   </div>
@@ -74,7 +74,7 @@ function render(s) {
   const n = s.accounts.length, left = s.accounts.filter(a => !a.done).length;
   $('err').hidden = true;
   $('title').textContent = s.code ? 'Your access code is ready' : `Follow all ${n} to get your access code`;
-  $('lede').textContent = s.code ? 'Open the bot and paste this code.' : 'Tap Follow on each one, then come back here.';
+  $('lede').textContent = s.code ? 'Tap the button, then paste the code in the bot.' : 'Tap Follow on each one, then come back here.';
   $('list').hidden = !!s.code;
   $('list').replaceChildren(...s.accounts.map((a, i) => {
     const li = el('li'), l = el('a', 'acct' + (a.done ? ' done' : '')), pic = el('img'), who = el('div', 'who');
@@ -93,7 +93,7 @@ function render(s) {
     $('ready').hidden = false;
     $('code').textContent = s.code;
     $('bot').hidden = !s.bot;
-    if (s.bot) $('bot').href = `https://t.me/${s.bot}?start=${s.code}`;
+    if (s.bot) $('bot').href = `https://t.me/${s.bot}`;
     $('note').textContent = s.bot ? 'Works once, for one Telegram account.' : 'The bot is offline right now. Keep this code and check back soon.';
   }
 }
@@ -112,6 +112,8 @@ $('gen').onclick = async () => {
   } catch { again("Couldn't connect. Try again."); }
   busy = false;
 };
+// Copies on the way out, so the visitor only has to paste in Telegram.
+$('bot').onclick = () => { navigator.clipboard?.writeText($('code').textContent).catch(() => {}); };
 $('copy').onclick = async () => {
   try { await navigator.clipboard.writeText($('code').textContent); $('copy').textContent = 'Copied'; }
   catch { getSelection().selectAllChildren($('code')); $('copy').textContent = 'Selected, now copy it'; }

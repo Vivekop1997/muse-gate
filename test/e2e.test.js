@@ -82,7 +82,7 @@ test('full flow, pasted code', async () => {
   assert.match(await msg(10, 'AQ3JTQ'), /haven't joined/);
   members.add(10);
   assert.match(await tap(10), /paste your Muse invite code/);
-  assert.match(await msg(10, code), /already verified/);
+  assert.match(await msg(10, code), /don't need it anymore[\s\S]*paste your Muse invite code/);
   assert.match(await msg(10, 'not a code'), /doesn't look like/);
   members.delete(10);
   assert.match(await msg(10, 'AQ3JTQ'), /left the channel/);
