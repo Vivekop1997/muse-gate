@@ -36,6 +36,9 @@ ul{list-style:none;padding:0;display:grid;gap:8px}
 .btn.wait{background:var(--card);color:var(--muted)}
 .scene{margin-top:auto;position:relative;width:100%;display:flex;justify-content:center;overflow:hidden;padding:0 12px}
 .girl{display:block;width:min(88vw,360px,max(200px,44svh));height:auto;margin-bottom:20px}
+.girl{transition:opacity .2s}
+.cry{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);width:min(88vw,360px,max(200px,44svh));height:auto;opacity:0;transition:opacity .2s}
+.sad .cry{opacity:1}.sad .girl{opacity:0;animation:none}
 .clouds{position:absolute;bottom:0;left:50%;transform:translateX(-50%);display:flex;height:calc(var(--cloud)*.5);pointer-events:none}
 .clouds img{width:var(--cloud);height:var(--cloud);margin:0 calc(var(--cloud)*-.165);flex:none}
 @media (prefers-reduced-motion:no-preference){
@@ -78,7 +81,7 @@ const READY = 'I followed all 3, get my code';
 function render(s) {
   const n = s.accounts.length, left = s.accounts.filter(a => !a.done).length;
   if (s.code || !left) sticky = false;
-  if (!sticky) $('err').hidden = true;
+  if (!sticky) { $('err').hidden = true; cry(false); }
   $('title').textContent = s.code ? 'Your access code is ready' : `Follow all ${n} to get your access code`;
   $('lede').textContent = s.code ? 'Tap the button, then paste the code in the bot.' : 'Tap Follow on each one, then come back here.';
   $('list').hidden = !!s.code;
@@ -109,7 +112,22 @@ function fail(m, sad) {
   $('err').textContent = m; $('err').hidden = false;
   if (sad) { const i = el('img'); i.src = '/assets/sad.webp'; i.alt = ''; $('err').prepend(i); }
 }
+// Crying girl while the follows are missing. Browsers that can't play it keep the normal picture.
+let vid;
+function cry(on) {
+  const scene = document.querySelector('.scene');
+  if (!on) { scene.classList.remove('sad'); vid?.pause(); return; }
+  if (!vid) {
+    vid = el('video', 'cry');
+    vid.muted = vid.loop = vid.playsInline = true;
+    vid.src = '/assets/girl_sad.webm';
+    vid.addEventListener('playing', () => { if (sticky) scene.classList.add('sad'); });
+    $('clouds').before(vid);
+  }
+  if (vid.canPlayType('video/webm; codecs="vp9"') && !/^((?!chrome|android).)*safari/i.test(navigator.userAgent)) vid.play().catch(() => {});
+}
 function wiggle() {
+  cry(true);
   for (const e of [$('title'), $('list'), $('gen')]) { e.classList.remove('wiggle'); void e.offsetWidth; e.classList.add('wiggle'); }
   navigator.vibrate?.([90, 60, 90, 60, 140]);
 }

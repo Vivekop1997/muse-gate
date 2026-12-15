@@ -97,10 +97,10 @@ function handle(req, res) {
     });
     return res.end(page);
   }
-  const asset = /^\/assets\/(\w+\.(webp|woff2))$/.exec(pathname);
+  const asset = /^\/assets\/(\w+\.(webp|woff2|webm))$/.exec(pathname);
   const file = asset && path.join(DIR, 'assets', asset[1]);
   if (file && fs.existsSync(file)) {
-    res.writeHead(200, { 'content-type': asset[2] === 'webp' ? 'image/webp' : 'font/woff2', 'cache-control': 'public, max-age=604800' });
+    res.writeHead(200, { 'content-type': { webp: 'image/webp', woff2: 'font/woff2', webm: 'video/webm' }[asset[2]], 'cache-control': 'public, max-age=604800' });
     return res.end(fs.readFileSync(file));
   }
   if (pathname === '/api/state') return json(200, state(getSession(req)));
