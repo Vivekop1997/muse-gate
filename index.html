@@ -1406,6 +1406,16 @@ else{
   var gate=document.querySelector(".gate");
   var followed={},count=0,armed=false,unlocked=false;
   var busy=false;
+  /* On the static Surge copy the codes still come from the Altare server; cookies don't cross sites, so it carries its own visitor ID. */
+  var API="",Q="";
+  if(/\.surge\.sh$/.test(location.hostname)){
+    var sid=null;try{sid=localStorage.getItem("gate");}catch(e){}
+    if(!/^[a-f0-9]{32}$/.test(sid||"")){
+      sid=[].map.call(crypto.getRandomValues(new Uint8Array(16)),function(n){return("0"+n.toString(16)).slice(-2);}).join("");
+      try{localStorage.setItem("gate",sid);}catch(e){}
+    }
+    API="https://muse-gate.go.altare.global";Q="?s="+sid;
+  }
   var SAD=window.__heavy?"assets/a6.webm":"assets/a6s.webm";
   var girlImg=document.querySelector("img.boy");
   var sadVid=null,sadTimer=null,vidBroken=false;
@@ -1448,7 +1458,7 @@ else{
   btns.forEach(function(b){
     b.addEventListener("click",function(){
       var h=b.getAttribute("data-handle");
-      window.open("/follow/"+btns.indexOf(b),"_blank","noopener"); /* server notes it, then sends them to X */
+      window.open(API+"/follow/"+btns.indexOf(b)+Q,"_blank","noopener"); /* server notes it, then sends them to X */
       if(!followed[h]){followed[h]=true;count++;b.textContent="Opened";b.classList.add("opened");}
       /* error + crying video stay while following again */
       if(count===3&&!armed){render();setTimeout(function(){armed=true;render();},2500);}
@@ -1460,7 +1470,7 @@ else{
     if(unlocked||busy)return;
     if(!armed){wiggle(gate);return;}
     busy=true;
-    fetch("/api/code",{method:"POST"}).then(function(r){return r.json().then(function(j){
+    fetch(API+"/api/code"+Q,{method:"POST"}).then(function(r){return r.json().then(function(j){
       busy=false;
       if(r.ok)return unlock(j);
       if(r.status===429){alert(j.error);return;}
@@ -1497,7 +1507,11 @@ else{
   }
   function copy(){
     var t=document.getElementById("code").textContent;
-    return navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject();
+    if(navigator.clipboard)return navigator.clipboard.writeText(t);
+    /* plain http pages have no clipboard API */
+    var a=document.createElement("textarea");a.value=t;a.style.cssText="position:fixed;opacity:0";document.body.appendChild(a);a.select();
+    var ok=false;try{ok=document.execCommand("copy");}catch(e){}a.remove();
+    return ok?Promise.resolve():Promise.reject();
   }
   document.getElementById("openBot").addEventListener("click",function(){copy().catch(function(){});});
   document.getElementById("copyCode").addEventListener("click",function(){
@@ -1508,7 +1522,7 @@ else{
   render();
   setTimeout(render,300);
   /* returning visitor: pick up where they left off */
-  fetch("/api/state").then(function(r){return r.json();}).then(function(s){
+  fetch(API+"/api/state"+Q).then(function(r){return r.json();}).then(function(s){
     if(s.code){unlocked=true;fill(s);showCode();return;}
     s.accounts.forEach(function(a,i){
       if(!a.done||followed[a.handle])return;

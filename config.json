@@ -7,5 +7,6 @@
   ],
   "channel": "@kaw_aiiii",
   "channelUrl": "https://t.me/kaw_aiiii",
+  "sites": ["http://kawai.muse.surge.sh", "https://kawai.muse.surge.sh"],
   "museCodePattern": "^[A-Z0-9]{6}$"
 }

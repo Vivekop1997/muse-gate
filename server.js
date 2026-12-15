@@ -73,7 +73,8 @@ function clientIp(req) {
   if (process.env.TRUST_PROXY !== '1' && !/^(::ffff:)?127\.|^::1$/.test(remote)) return remote;
   return (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || remote;
 }
-const cookieId = req => /(?:^|;\s*)gate=([a-f0-9]{32})/.exec(req.headers.cookie || '')?.[1];
+const SITES = new Set(cfg.sites || []); // other addresses that host a static copy of the page
+const cookieId = req => /[?&]s=([a-f0-9]{32})(?:&|$)/.exec(req.url)?.[1] || /(?:^|;\s*)gate=([a-f0-9]{32})/.exec(req.headers.cookie || '')?.[1];
 const getSession = req => { const id = cookieId(req); return id && q.session.get(id); };
 const newCookie = (req, id) => `gate=${id}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax${req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}`;
 const state = s => ({
@@ -89,6 +90,10 @@ function handle(req, res) {
     res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     res.end(JSON.stringify(body));
   };
+  if (SITES.has(req.headers.origin)) {
+    res.setHeader('access-control-allow-origin', req.headers.origin);
+    res.setHeader('vary', 'origin');
+  }
   if (pathname === '/healthz') return res.end('ok');
   if (pathname === '/' && req.method === 'GET') {
     const gz = /\bgzip\b/.test(req.headers['accept-encoding'] || '');

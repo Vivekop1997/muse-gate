@@ -120,3 +120,15 @@ test('admin commands are admin only, CSV is formula-safe', async () => {
   assert.match(csv, /"AQ3JTQ"/);
   assert.match(csv, /"'=cmd"/);
 });
+
+test('static copy on another address works with ?s= and no cookies', async () => {
+  const s = '?s=' + 'ab'.repeat(16), o = { headers: { origin: 'http://kawai.muse.surge.sh' } };
+  const follow = async () => { for (const i of [0, 1, 2]) assert.equal((await fetch(`${BASE}/follow/${i}${s}`, { redirect: 'manual' })).status, 302); };
+  await follow();
+  assert.equal((await fetch(BASE + '/api/code' + s, { method: 'POST', ...o })).status, 409);
+  await follow();
+  const r = await fetch(BASE + '/api/code' + s, { method: 'POST', ...o });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('access-control-allow-origin'), 'http://kawai.muse.surge.sh');
+  assert.equal((await fetch(BASE + '/api/state', { headers: { origin: 'https://evil.example' } })).headers.get('access-control-allow-origin'), null);
+});
