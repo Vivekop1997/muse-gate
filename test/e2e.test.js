@@ -9,7 +9,7 @@ const { spawn } = require('node:child_process');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-'));
 const PORT = 3971, BASE = `http://127.0.0.1:${PORT}`;
-const queue = [], sent = [], members = new Set();
+const alerts = [], queue = [], sent = [], members = new Set();
 let uid = 1, fake, child, csv = '';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -24,7 +24,7 @@ before(async () => {
       if (method === 'getMe') return ok({ id: 999, username: 'test_bot' });
       if (method === 'getChatMember') return ok({ status: b.user_id === 999 ? 'administrator' : members.has(b.user_id) ? 'member' : 'left' });
       if (method === 'getUpdates') { if (!queue.length) await sleep(30); return ok(queue.splice(0)); }
-      if (method === 'sendMessage') sent.push({ to: b.chat_id, text: b.text });
+      if (method === 'sendMessage') (/^(👋|🎉) New /u.test(b.text) ? alerts : sent).push({ to: b.chat_id, text: b.text });
       ok({});
     });
   }).listen(3972);
@@ -142,4 +142,17 @@ test('/reset lets an admin start over, and does nothing for others', async () =>
   assert.match(await msg(1, '/reset'), /cleared/);
   assert.match(await msg(1, code), /join our Telegram channel/);
   assert.match(await msg(10, '/reset'), /All done/);
+});
+
+test('admins are alerted once per join and once per Muse code', async () => {
+  const code = await getCode();
+  alerts.length = 0;
+  members.add(50);
+  await msg(50, code); await tap(50);
+  await msg(50, code); await tap(50);
+  await msg(50, 'zz99zz');
+  await sleep(200);
+  assert.deepEqual(alerts.map(a => a.to), [1, 1]);
+  assert.match(alerts[0].text, /New Member Joined[\s\S]*\(50\)/);
+  assert.match(alerts[1].text, /Muse code: ZZ99ZZ\n📊 Total codes: 3/);
 });

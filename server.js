@@ -191,8 +191,19 @@ const ask = {
 // Puts the user back at whichever step they are on.
 const resume = (id, u) => !u ? ask.code(id) : u.done_at ? ask.done(id) : u.joined_at ? ask.muse(id) : ask.join(id);
 
+// Tells every admin. Never holds up or breaks the user's own step.
+function alertAdmins(text) {
+  for (const a of ADMINS) say(Number(a), text).catch(e => console.error('[alert]', a, e.message));
+}
+const who = u => u.username ? `@${u.username}` : `${u.name || 'User'} (${u.tg_id})`;
+const joinAlerted = new Set(); // pasting the code again repeats the join step; alert once
+
 async function passJoin(id) {
-  if (q.joined.run(Date.now(), id).changes) await ask.muse(id);
+  if (!q.joined.run(Date.now(), id).changes) return;
+  await ask.muse(id);
+  if (joinAlerted.has(id)) return;
+  joinAlerted.add(id);
+  alertAdmins(`👋 New Member Joined!\n\n${who(q.user.get(id))} has joined the channel and verified their access code.\n📢 Total joined: ${q.stats.get().joined}\n\nTap /stats for all numbers.`);
 }
 
 const cell = v => {
@@ -259,7 +270,8 @@ async function onMessage(m) {
     inline_keyboard: [[{ text: 'Join channel', url: cfg.channelUrl }]],
   });
   if (!q.finish.run(muse, Date.now(), id).changes) return say(id, 'That Muse code was already submitted. Paste your own code.');
-  return ask.done(id);
+  await ask.done(id);
+  alertAdmins(`🎉 New Muse Code Dropped! 💎\n\n${who(u)} completed all the steps.\n🎁 Muse code: ${muse}\n📊 Total codes: ${q.stats.get().done}\n\nTap /stats for all numbers or /export for the full list.`);
 }
 
 async function checkJoin(id) {
