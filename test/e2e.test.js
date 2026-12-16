@@ -25,7 +25,7 @@ before(async () => {
       if (method === 'getChatMember') return ok({ status: b.user_id === 999 ? 'administrator' : members.has(b.user_id) ? 'member' : 'left' });
       if (method === 'getUpdates') { if (!queue.length) await sleep(30); return ok(queue.splice(0)); }
       if (method === 'sendMessage' && b.chat_id === blocked) return res.end(JSON.stringify({ ok: false, description: 'Forbidden: bot was blocked by the user' }));
-      if (method === 'sendMessage') (/^(👋|🎉) New /u.test(b.text) ? alerts : sent).push({ to: b.chat_id, text: b.text });
+      if (method === 'sendMessage') (/^(👋|🎉) New /u.test(b.text) ? alerts : sent).push({ to: b.chat_id, text: b.text, codes: (b.entities || []).map(e => b.text.substr(e.offset, e.length)) });
       ok({});
     });
   }).listen(3972);
@@ -167,6 +167,8 @@ test('replying done to an alert tells the person, once', async () => {
     return sent.slice(n);
   };
   assert.match(await msg(1, '/pending'), /ZZ99ZZ/);
+  assert.ok(sent.at(-1).codes.includes('ZZ99ZZ'));
+  assert.deepEqual(alerts.find(a => /ZZ99ZZ/.test(a.text)).codes, ['ZZ99ZZ']);
   let r = await reply(1, 'your code has expired, send a new one');
   assert.equal(r[0].to, 50); assert.match(r[0].text, /expired/); assert.match(r[1].text, /Not marked as done/);
   r = await reply(10, 'done 3B'); // not an admin

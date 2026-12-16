@@ -179,7 +179,10 @@ async function tg(method, body, retry = true) {
   }
   throw new Error(`${method}: ${j.description}`);
 }
-const say = (chat_id, text, reply_markup) => tg('sendMessage', { chat_id, text, reply_markup, link_preview_options: { is_disabled: true } });
+// Muse codes are sent as monospace, which Telegram copies on one tap. Entities, not HTML, so names need no escaping.
+const codeSpans = text => [...text.matchAll(/(?<=Muse code: )[A-Z0-9_-]{4,64}|^[A-Z0-9_-]{4,64}(?=  )|\/done [A-Z0-9_-]{4,64} 3B/gm)]
+  .map(m => ({ type: 'code', offset: m.index, length: m[0].length }));
+const say = (chat_id, text, reply_markup) => tg('sendMessage', { chat_id, text, reply_markup, entities: codeSpans(text), link_preview_options: { is_disabled: true } });
 
 async function inChannel(id) {
   const m = await tg('getChatMember', { chat_id: cfg.channel, user_id: id });
