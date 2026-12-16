@@ -10,7 +10,7 @@ const { spawn } = require('node:child_process');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-'));
 const PORT = 3971, BASE = `http://127.0.0.1:${PORT}`;
 const alerts = [], queue = [], sent = [], members = new Set();
-let uid = 1, fake, child, csv = '';
+let blocked = 0, uid = 1, fake, child, csv = '';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 before(async () => {
@@ -24,6 +24,7 @@ before(async () => {
       if (method === 'getMe') return ok({ id: 999, username: 'test_bot' });
       if (method === 'getChatMember') return ok({ status: b.user_id === 999 ? 'administrator' : members.has(b.user_id) ? 'member' : 'left' });
       if (method === 'getUpdates') { if (!queue.length) await sleep(30); return ok(queue.splice(0)); }
+      if (method === 'sendMessage' && b.chat_id === blocked) return res.end(JSON.stringify({ ok: false, description: 'Forbidden: bot was blocked by the user' }));
       if (method === 'sendMessage') (/^(👋|🎉) New /u.test(b.text) ? alerts : sent).push({ to: b.chat_id, text: b.text });
       ok({});
     });
@@ -155,4 +156,29 @@ test('admins are alerted once per join and once per Muse code', async () => {
   assert.deepEqual(alerts.map(a => a.to), [1, 1]);
   assert.match(alerts[0].text, /New Member Joined[\s\S]*\(50\)/);
   assert.match(alerts[1].text, /Muse code: ZZ99ZZ\n📊 Total codes: 3/);
+});
+
+test('replying done to an alert tells the person, once', async () => {
+  const alert = alerts.find(a => /ZZ99ZZ/.test(a.text)).text;
+  const reply = async (from, text) => {
+    const n = sent.length;
+    queue.push({ update_id: uid++, message: { chat: { id: from, type: 'private' }, from: { id: from }, text, reply_to_message: { from: { id: 999, is_bot: true }, text: alert } } });
+    await sleep(400);
+    return sent.slice(n);
+  };
+  assert.match(await msg(1, '/pending'), /ZZ99ZZ/);
+  let r = await reply(1, 'your code has expired, send a new one');
+  assert.equal(r[0].to, 50); assert.match(r[0].text, /expired/); assert.match(r[1].text, /Not marked as done/);
+  r = await reply(10, 'done 3B'); // not an admin
+  assert.ok(r.every(x => x.to === 10));
+  blocked = 50;
+  r = await reply(1, 'done 3B');
+  assert.match(r[0].text, /Still pending/);
+  blocked = 0;
+  r = await reply(1, 'Done 3B');
+  assert.equal(r[0].to, 50); assert.match(r[0].text, /3B Muse tokens have been added[\s\S]*ZZ99ZZ/); assert.match(r[1].text, /was told: 3B/);
+  r = await reply(1, 'done 3B');
+  assert.equal(r.length, 1); assert.match(r[0].text, /Already done/);
+  assert.doesNotMatch(await msg(1, '/pending'), /ZZ99ZZ/);
+  assert.match(await msg(50, '/start'), /Tokens Added/);
 });

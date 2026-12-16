@@ -32,7 +32,13 @@ db.exec(`
 `);
 if (!db.prepare('PRAGMA table_info(sessions)').all().some(c => c.name === 'tried'))
   db.exec('ALTER TABLE sessions ADD COLUMN tried INTEGER NOT NULL DEFAULT 0');
+if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'paid_at'))
+  db.exec('ALTER TABLE users ADD COLUMN paid_at INTEGER; ALTER TABLE users ADD COLUMN paid TEXT;');
 const q = {
+  byMuse: db.prepare('SELECT * FROM users WHERE muse_code = ?'),
+  pay: db.prepare('UPDATE users SET paid_at = ?, paid = ? WHERE tg_id = ? AND paid_at IS NULL'),
+  unpay: db.prepare('UPDATE users SET paid_at = NULL, paid = NULL WHERE tg_id = ?'),
+  pending: db.prepare('SELECT * FROM users WHERE done_at IS NOT NULL AND paid_at IS NULL ORDER BY done_at'),
   retry: db.prepare('UPDATE sessions SET opened = 0, tried = 1 WHERE id = ?'),
   session: db.prepare('SELECT * FROM sessions WHERE id = ?'),
   newSession: db.prepare('INSERT INTO sessions (id, opened, created) VALUES (?, ?, ?)'),
@@ -46,7 +52,7 @@ const q = {
   joined: db.prepare('UPDATE users SET joined_at = ? WHERE tg_id = ? AND joined_at IS NULL'),
   finish: db.prepare('UPDATE OR IGNORE users SET muse_code = ?, done_at = ? WHERE tg_id = ? AND muse_code IS NULL'),
   stats: db.prepare(`SELECT (SELECT count(*) FROM sessions WHERE code IS NOT NULL) codes, count(*) verified,
-    count(joined_at) joined, count(done_at) done FROM users`),
+    count(joined_at) joined, count(done_at) done, count(paid_at) paid FROM users`),
   all: db.prepare('SELECT * FROM users ORDER BY verified_at'),
 };
 
@@ -180,13 +186,17 @@ async function inChannel(id) {
   return ['creator', 'administrator', 'member'].includes(m.status) || (m.status === 'restricted' && m.is_member);
 }
 
+const paidText = u => `🎉 Tokens Added! 💎\n\n${u.paid ? `🎁 ${u.paid} Muse tokens have` : 'Your Muse tokens have'} been added to your account.\n🔑 Muse code: ${u.muse_code}\n\nOpen the Muse app to check your balance.`;
 const ask = {
   code: id => say(id, 'Welcome! Paste the access code you got on the website.\n\nIt looks like this: ABCD-2345'),
   join: id => say(id, '✅ Access code verified.\n\nNext, join our Telegram channel, then tap "I\'ve joined".', {
     inline_keyboard: [[{ text: '📢 Join channel', url: cfg.channelUrl }], [{ text: "✅ I've joined", callback_data: 'joined' }]],
   }),
   muse: (id, intro = '✅ Access code verified and you\'re in the channel.') => say(id, intro + '\n\nLast step: paste your Muse invite code here. This is a different code, from the Muse app.\n\nTo get it, open the Muse app or muse.ai, tap Invite Friends in the menu and copy the code. It looks like this: AB12CD'),
-  done: id => say(id, '🎉 All done! We got your Muse code. Nothing else to do.'),
+  done: id => {
+    const u = q.user.get(id);
+    return say(id, u?.paid_at ? paidText(u) : '🎉 All done! We got your Muse code.\n\nWe\'ll message you right here once your tokens are added, so don\'t block or delete this bot.');
+  },
 };
 // Puts the user back at whichever step they are on.
 const resume = (id, u) => !u ? ask.code(id) : u.done_at ? ask.done(id) : u.joined_at ? ask.muse(id) : ask.join(id);
@@ -213,9 +223,32 @@ const cell = v => {
 };
 function csv() {
   const t = ms => ms ? new Date(ms).toISOString() : '';
-  const rows = q.all.all().map(u => [u.tg_id, u.username, u.name, u.access_code, u.muse_code, t(u.verified_at), t(u.joined_at), t(u.done_at)]);
-  return [['telegram_id', 'username', 'name', 'access_code', 'muse_code', 'verified', 'joined', 'completed'], ...rows]
+  const rows = q.all.all().map(u => [u.tg_id, u.username, u.name, u.access_code, u.muse_code, t(u.verified_at), t(u.joined_at), t(u.done_at), u.paid, t(u.paid_at)]);
+  return [['telegram_id', 'username', 'name', 'access_code', 'muse_code', 'verified', 'joined', 'completed', 'tokens', 'tokens_sent'], ...rows]
     .map(r => r.map(cell).join(',')).join('\n');
+}
+
+// Admin marks someone's tokens as added; the person hears about it once, whoever of the admins does it.
+async function payOut(admin, muse, amount) {
+  const u = q.byMuse.get(muse);
+  if (!u) return say(admin, `No one submitted the Muse code ${muse}.`);
+  if (!q.pay.run(Date.now(), amount || null, u.tg_id).changes)
+    return say(admin, `Already done: ${who(u)} was told about ${u.paid || 'the tokens'} earlier. Nothing sent.`);
+  try { await say(u.tg_id, paidText(q.user.get(u.tg_id))); } catch (e) {
+    q.unpay.run(u.tg_id);
+    return say(admin, `❌ Couldn't message ${who(u)} (${e.message}). They probably blocked the bot. Still pending.`);
+  }
+  const s = q.stats.get(), text = `✅ ${who(u)} was told: ${amount ? `${amount} tokens` : 'tokens'} added (${muse}).\nStill pending: ${s.done - s.paid}`;
+  for (const a of ADMINS) if (a !== String(admin)) say(Number(a), text).catch(() => {});
+  return say(admin, text);
+}
+async function passNote(admin, muse, note) {
+  const u = q.byMuse.get(muse);
+  if (!u) return say(admin, `No one submitted the Muse code ${muse}.`);
+  try { await say(u.tg_id, `💬 Message about your Muse code ${muse}:\n\n${note}`); } catch (e) {
+    return say(admin, `❌ Couldn't message ${who(u)} (${e.message}).`);
+  }
+  return say(admin, `💬 Sent to ${who(u)}. Not marked as done.`);
 }
 
 async function onMessage(m) {
@@ -226,7 +259,20 @@ async function onMessage(m) {
   if (ADMINS.has(String(id))) {
     if (text === '/stats') {
       const s = q.stats.get();
-      return say(id, `Codes generated: ${s.codes}\nVerified in bot: ${s.verified}\nJoined channel: ${s.joined}\nCompleted: ${s.done}`);
+      return say(id, `Codes generated: ${s.codes}\nVerified in bot: ${s.verified}\nJoined channel: ${s.joined}\nCompleted: ${s.done}\nTokens sent: ${s.paid}\nStill pending: ${s.done - s.paid}`);
+    }
+    const about = /Muse code: ([A-Z0-9_-]+)/i.exec(m.reply_to_message?.from?.is_bot ? m.reply_to_message.text || '' : '')?.[1];
+    if (about && text && !text.startsWith('/')) {
+      const d = /^done\b[\s:,-]*(.*)$/is.exec(text);
+      return d ? payOut(id, about, d[1].trim()) : passNote(id, about, text);
+    }
+    const cmd = /^\/done\s+(\S+)\s*(.*)$/is.exec(text);
+    if (cmd) return payOut(id, cmd[1].toUpperCase(), cmd[2].trim());
+    if (/^\/?done\b/i.test(text)) return say(id, 'Reply "done 3B" to a Muse code alert, or send: /done AB12CD 3B');
+    if (text === '/pending') {
+      const p = q.pending.all();
+      if (!p.length) return say(id, 'Nobody is waiting. 🎉');
+      return say(id, `⏳ ${p.length} waiting for tokens${p.length > 40 ? ' (oldest 40)' : ''}:\n\n${p.slice(0, 40).map(u => `${u.muse_code}  ${who(u)}`).join('\n')}\n\nTo mark one: /done ${p[0].muse_code} 3B`);
     }
     if (text === '/reset') { // lets an admin test as a new user; only touches their own record
       q.forget.run(id);
@@ -271,7 +317,7 @@ async function onMessage(m) {
   });
   if (!q.finish.run(muse, Date.now(), id).changes) return say(id, 'That Muse code was already submitted. Paste your own code.');
   await ask.done(id);
-  alertAdmins(`🎉 New Muse Code Dropped! 💎\n\n${who(u)} completed all the steps.\n🎁 Muse code: ${muse}\n📊 Total codes: ${q.stats.get().done}\n\nTap /stats for all numbers or /export for the full list.`);
+  alertAdmins(`🎉 New Muse Code Dropped! 💎\n\n${who(u)} completed all the steps.\n🎁 Muse code: ${muse}\n📊 Total codes: ${q.stats.get().done}\n\nAdded the tokens? Reply to this message with: done 3B\nAny other reply is sent to them as a message.\n\n/pending shows who is still waiting.`);
 }
 
 async function checkJoin(id) {
