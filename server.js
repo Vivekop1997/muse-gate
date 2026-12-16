@@ -180,7 +180,7 @@ async function tg(method, body, retry = true) {
   throw new Error(`${method}: ${j.description}`);
 }
 // Muse codes are sent as monospace, which Telegram copies on one tap. Entities, not HTML, so names need no escaping.
-const codeSpans = text => [...text.matchAll(/(?<=Muse code: )[A-Z0-9_-]{4,64}|^[A-Z0-9_-]{4,64}(?=  )|\/done [A-Z0-9_-]{4,64} 3B/gm)]
+const codeSpans = text => [...text.matchAll(/(?<=Muse [Cc]ode: )[A-Z0-9_-]{4,64}|^[A-Z0-9_-]{4,64}(?=  )|\/done [A-Z0-9_-]{4,64} 3B/gm)]
   .map(m => ({ type: 'code', offset: m.index, length: m[0].length }));
 const say = (chat_id, text, reply_markup) => tg('sendMessage', { chat_id, text, reply_markup, entities: codeSpans(text), link_preview_options: { is_disabled: true } });
 
@@ -189,7 +189,20 @@ async function inChannel(id) {
   return ['creator', 'administrator', 'member'].includes(m.status) || (m.status === 'restricted' && m.is_member);
 }
 
-const paidText = u => `🎉 Tokens Added! 💎\n\n${u.paid ? `🎁 ${u.paid} Muse tokens have` : 'Your Muse tokens have'} been added to your account.\n🔑 Muse code: ${u.muse_code}\n\nOpen the Muse app to check your balance.`;
+const BAR = '━━━━━━━━━━━━━━━━━━━━━';
+const paidText = u => `TOKENS SENT BUDDY !!!
+${BAR}
+🌻 ${u.paid || '3B'} Muse AI Tokens
+🌸 Muse Code: ${u.muse_code}
+${BAR}
+✅ Tokens have arrived in your Muse account!
+Open your Muse app to check your new balance.
+
+And one small request, buddy: please take a screenshot of your successful claim and post it in the comments of this X post:
+
+${cfg.claimPost}
+
+I'll really appreciate it if you'll do this 🥹🫶`;
 const ask = {
   code: id => say(id, 'Welcome! Paste the access code you got on the website.\n\nIt looks like this: ABCD-2345'),
   join: id => say(id, '✅ Access code verified.\n\nNext, join our Telegram channel, then tap "I\'ve joined".', {
@@ -232,16 +245,16 @@ function csv() {
 }
 
 // Admin marks someone's tokens as added; the person hears about it once, whoever of the admins does it.
-async function payOut(admin, muse, amount) {
+async function payOut(admin, muse, amount, custom) {
   const u = q.byMuse.get(muse);
   if (!u) return say(admin, `No one submitted the Muse code ${muse}.`);
-  if (!q.pay.run(Date.now(), amount || null, u.tg_id).changes)
+  if (!q.pay.run(Date.now(), amount || '3B', u.tg_id).changes)
     return say(admin, `Already done: ${who(u)} was told about ${u.paid || 'the tokens'} earlier. Nothing sent.`);
-  try { await say(u.tg_id, paidText(q.user.get(u.tg_id))); } catch (e) {
+  try { await say(u.tg_id, custom || paidText(q.user.get(u.tg_id))); } catch (e) {
     q.unpay.run(u.tg_id);
     return say(admin, `❌ Couldn't message ${who(u)} (${e.message}). They probably blocked the bot. Still pending.`);
   }
-  const s = q.stats.get(), text = `✅ ${who(u)} was told: ${amount ? `${amount} tokens` : 'tokens'} added (${muse}).\nStill pending: ${s.done - s.paid}`;
+  const s = q.stats.get(), text = `✅ Sent to ${who(u)} (${muse}): ${amount || '3B'} tokens.\nStill pending: ${s.done - s.paid}`;
   for (const a of ADMINS) if (a !== String(admin)) say(Number(a), text).catch(() => {});
   return say(admin, text);
 }
@@ -264,14 +277,24 @@ async function onMessage(m) {
       const s = q.stats.get();
       return say(id, `Codes generated: ${s.codes}\nVerified in bot: ${s.verified}\nJoined channel: ${s.joined}\nCompleted: ${s.done}\nTokens sent: ${s.paid}\nStill pending: ${s.done - s.paid}`);
     }
-    const about = /Muse code: ([A-Z0-9_-]+)/i.exec(m.reply_to_message?.from?.is_bot ? m.reply_to_message.text || '' : '')?.[1];
-    if (about && text && !text.startsWith('/')) {
-      const d = /^done\b[\s:,-]*(.*)$/is.exec(text);
-      return d ? payOut(id, about, d[1].trim()) : passNote(id, about, text);
+    // Nothing reaches a user unless the admin's message has /done (marks them paid) or /msg (doesn't).
+    const about = /Muse code: ([A-Z0-9_-]+)/i.exec(m.reply_to_message?.from?.is_bot ? m.reply_to_message.text || '' : '')?.[1].toUpperCase();
+    const end = /^([\s\S]+?)\s*\/(done|msg)$/i.exec(text);
+    if (end) {
+      const written = /Muse code:\s*([A-Z0-9_-]+)/i.exec(end[1])?.[1].toUpperCase();
+      if (about && written && about !== written)
+        return say(id, `⚠️ Not sent. You replied to the alert for ${about}, but your message says ${written}. Fix the code and send it again.`);
+      const muse = about || written;
+      if (!muse) return say(id, '⚠️ Not sent. Reply to a Muse code alert, or include a line like this in your message:\nMuse Code: AB12CD');
+      if (end[2].toLowerCase() === 'msg') return passNote(id, muse, end[1]);
+      return payOut(id, muse, /(\S+)\s+Muse AI Tokens/i.exec(end[1])?.[1], end[1]);
     }
-    const cmd = /^\/done\s+(\S+)\s*(.*)$/is.exec(text);
-    if (cmd) return payOut(id, cmd[1].toUpperCase(), cmd[2].trim());
-    if (/^\/?done\b/i.test(text)) return say(id, 'Reply "done 3B" to a Muse code alert, or send: /done AB12CD 3B');
+    const quick = about && /^\/?done\b[\s:,-]*(\S*)$/i.exec(text);
+    if (quick) return payOut(id, about, quick[1]);
+    const cmd = /^\/done\s+([A-Z0-9_-]{4,64})(?:\s+(\S+))?$/i.exec(text);
+    if (cmd) return payOut(id, cmd[1].toUpperCase(), cmd[2]);
+    if (/^\/?(done|msg)\b/i.test(text)) return say(id, 'Reply /done to a Muse code alert, or send: /done AB12CD 3B');
+    if (about) return say(id, 'Not sent. Put /done at the end to send it and mark them as paid, or /msg to just send a message.');
     if (text === '/pending') {
       const p = q.pending.all();
       if (!p.length) return say(id, 'Nobody is waiting. 🎉');
@@ -320,7 +343,7 @@ async function onMessage(m) {
   });
   if (!q.finish.run(muse, Date.now(), id).changes) return say(id, 'That Muse code was already submitted. Paste your own code.');
   await ask.done(id);
-  alertAdmins(`🎉 New Muse Code Dropped! 💎\n\n${who(u)} completed all the steps.\n🎁 Muse code: ${muse}\n📊 Total codes: ${q.stats.get().done}\n\nAdded the tokens? Reply to this message with: done 3B\nAny other reply is sent to them as a message.\n\n/pending shows who is still waiting.`);
+  alertAdmins(`🎉 New Muse Code Dropped! 💎\n\n${who(u)} completed all the steps.\n🎁 Muse code: ${muse}\n📊 Total codes: ${q.stats.get().done}\n\nTokens added? Reply to this message with /done\nOr paste your own message with /done at the end.\n\n/pending shows who is still waiting.`);
 }
 
 async function checkJoin(id) {

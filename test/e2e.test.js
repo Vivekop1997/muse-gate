@@ -169,7 +169,9 @@ test('replying done to an alert tells the person, once', async () => {
   assert.match(await msg(1, '/pending'), /ZZ99ZZ/);
   assert.ok(sent.at(-1).codes.includes('ZZ99ZZ'));
   assert.deepEqual(alerts.find(a => /ZZ99ZZ/.test(a.text)).codes, ['ZZ99ZZ']);
-  let r = await reply(1, 'your code has expired, send a new one');
+  let r = await reply(1, 'plain text');
+  assert.equal(r.length, 1); assert.match(r[0].text, /^Not sent/);
+  r = await reply(1, 'your code has expired, send a new one /msg');
   assert.equal(r[0].to, 50); assert.match(r[0].text, /expired/); assert.match(r[1].text, /Not marked as done/);
   r = await reply(10, 'done 3B'); // not an admin
   assert.ok(r.every(x => x.to === 10));
@@ -177,10 +179,24 @@ test('replying done to an alert tells the person, once', async () => {
   r = await reply(1, 'done 3B');
   assert.match(r[0].text, /Still pending/);
   blocked = 0;
-  r = await reply(1, 'Done 3B');
-  assert.equal(r[0].to, 50); assert.match(r[0].text, /3B Muse tokens have been added[\s\S]*ZZ99ZZ/); assert.match(r[1].text, /was told: 3B/);
+  r = await reply(1, 'TOKENS SENT\n🌸 Muse Code: WRONG1\n/done');
+  assert.equal(r.length, 1); assert.match(r[0].text, /Not sent[\s\S]*WRONG1/);
+  r = await reply(1, '/done');
+  assert.equal(r[0].to, 50); assert.match(r[0].text, /3B Muse AI Tokens\n🌸 Muse Code: ZZ99ZZ[\s\S]*status\/2133104052573708767/); assert.match(r[1].text, /Sent to [\s\S]*3B tokens/);
   r = await reply(1, 'done 3B');
   assert.equal(r.length, 1); assert.match(r[0].text, /Already done/);
   assert.doesNotMatch(await msg(1, '/pending'), /ZZ99ZZ/);
-  assert.match(await msg(50, '/start'), /Tokens Added/);
+  assert.match(await msg(50, '/start'), /TOKENS SENT BUDDY/);
+});
+
+test('pasted message with /done goes to the owner of the code, word for word', async () => {
+  const text = 'TOKENS SENT BUDDY !!!\n🌻 5B Muse AI Tokens\n🌸 Muse Code: UVI0QD\nthank you 🥹🫶';
+  const n = sent.length;
+  assert.match(await msg(1, 'Muse Code: UVI0QD hello'), /./); // no /done: nobody else hears it
+  assert.ok(sent.slice(n).every(x => x.to === 1));
+  queue.push({ update_id: uid++, message: { chat: { id: 1, type: 'private' }, from: { id: 1 }, text: text + '\n/done' } });
+  await sleep(400);
+  const [toUser, toAdmin] = sent.slice(-2);
+  assert.deepEqual([toUser.to, toUser.text, toUser.codes], [20, text, ['UVI0QD']]);
+  assert.match(toAdmin.text, /5B tokens/);
 });

@@ -8,5 +8,6 @@
   "channel": "@kaw_aiiii",
   "channelUrl": "https://t.me/kaw_aiiii",
   "sites": ["https://muse-giveaway-kawai.surge.sh", "http://muse-giveaway-kawai.surge.sh", "https://kawai-muse-code.surge.sh", "http://kawai-muse-code.surge.sh"],
+  "claimPost": "https://x.com/kawaidgaf/status/2133104052573708767",
   "museCodePattern": "^[A-Z0-9]{6}$"
 }
