@@ -38,6 +38,7 @@ const q = {
   byMuse: db.prepare('SELECT * FROM users WHERE muse_code = ?'),
   pay: db.prepare('UPDATE users SET paid_at = ?, paid = ? WHERE tg_id = ? AND paid_at IS NULL'),
   unpay: db.prepare('UPDATE users SET paid_at = NULL, paid = NULL WHERE tg_id = ?'),
+  reopen: db.prepare('UPDATE users SET muse_code = NULL, done_at = NULL WHERE tg_id = ? AND paid_at IS NULL'),
   pending: db.prepare('SELECT * FROM users WHERE done_at IS NOT NULL AND paid_at IS NULL ORDER BY done_at'),
   retry: db.prepare('UPDATE sessions SET opened = 0, tried = 1 WHERE id = ?'),
   session: db.prepare('SELECT * FROM sessions WHERE id = ?'),
@@ -258,6 +259,19 @@ async function payOut(admin, muse, amount, custom) {
   for (const a of ADMINS) if (a !== String(admin)) say(Number(a), text).catch(() => {});
   return say(admin, text);
 }
+// Admin rejects a Muse code: the person gets the reason and can send a new code.
+async function reject(admin, muse, reason) {
+  const u = q.byMuse.get(muse);
+  if (!u) return say(admin, `No one has the Muse code ${muse} right now.`);
+  if (!q.reopen.run(u.tg_id).changes) return say(admin, `⚠️ Not sent. ${who(u)} was already marked /done for ${muse}.`);
+  const text = `${reason || `❌ Your Muse code ${muse} didn't work.`}\n\n👉 Paste a new Muse invite code here to try again.`;
+  try { await say(u.tg_id, text); } catch (e) {
+    return say(admin, `❌ Couldn't message ${who(u)} (${e.message}). Their code was still removed.`);
+  }
+  const s = q.stats.get(), note = `↩️ Undone: ${who(u)} (${muse}) was told and can send a new code.\nStill pending: ${s.done - s.paid}`;
+  for (const a of ADMINS) if (a !== String(admin)) say(Number(a), note).catch(() => {});
+  return say(admin, note);
+}
 async function passNote(admin, muse, note) {
   const u = q.byMuse.get(muse);
   if (!u) return say(admin, `No one submitted the Muse code ${muse}.`);
@@ -279,7 +293,7 @@ async function onMessage(m) {
     }
     // Nothing reaches a user unless the admin's message has /done (marks them paid) or /msg (doesn't).
     const about = /Muse code: ([A-Z0-9_-]+)/i.exec(m.reply_to_message?.from?.is_bot ? m.reply_to_message.text || '' : '')?.[1].toUpperCase();
-    const end = /^([\s\S]+?)\s*\/(done|msg)$/i.exec(text);
+    const end = /^([\s\S]+?)\s*\/(done|undone|msg)$/i.exec(text);
     if (end) {
       const written = /Muse code:\s*([A-Z0-9_-]+)/i.exec(end[1])?.[1].toUpperCase();
       if (about && written && about !== written)
@@ -287,14 +301,16 @@ async function onMessage(m) {
       const muse = about || written;
       if (!muse) return say(id, '⚠️ Not sent. Reply to a Muse code alert, or include a line like this in your message:\nMuse Code: AB12CD');
       if (end[2].toLowerCase() === 'msg') return passNote(id, muse, end[1]);
+      if (end[2].toLowerCase() === 'undone') return reject(id, muse, end[1]);
       return payOut(id, muse, /(\S+)\s+Muse AI Tokens/i.exec(end[1])?.[1], end[1]);
     }
+    if (about && /^\/undone$/i.test(text)) return reject(id, about);
     const quick = about && /^\/?done\b[\s:,-]*(\S*)$/i.exec(text);
     if (quick) return payOut(id, about, quick[1]);
     const cmd = /^\/done\s+([A-Z0-9_-]{4,64})(?:\s+(\S+))?$/i.exec(text);
     if (cmd) return payOut(id, cmd[1].toUpperCase(), cmd[2]);
-    if (/^\/?(done|msg)\b/i.test(text)) return say(id, 'Reply /done to a Muse code alert, or send: /done AB12CD 3B');
-    if (about) return say(id, 'Not sent. Put /done at the end to send it and mark them as paid, or /msg to just send a message.');
+    if (/^\/?(done|undone|msg)\b/i.test(text)) return say(id, 'Reply /done or /undone to a Muse code alert, or send: /done AB12CD 3B');
+    if (about) return say(id, 'Not sent. Put /done at the end (tokens sent), /undone (code rejected, they can send a new one) or /msg (just a message).');
     if (text === '/pending') {
       const p = q.pending.all();
       if (!p.length) return say(id, 'Nobody is waiting. 🎉');
@@ -343,7 +359,7 @@ async function onMessage(m) {
   });
   if (!q.finish.run(muse, Date.now(), id).changes) return say(id, 'That Muse code was already submitted. Paste your own code.');
   await ask.done(id);
-  alertAdmins(`🎉 New Muse Code Dropped! 💎\n\n${who(u)} completed all the steps.\n🎁 Muse code: ${muse}\n📊 Total codes: ${q.stats.get().done}\n\nTokens added? Reply to this message with /done\nOr paste your own message with /done at the end.\n\n/pending shows who is still waiting.`);
+  alertAdmins(`🎉 New Muse Code Dropped! 💎\n\n${who(u)} completed all the steps.\n🎁 Muse code: ${muse}\n📊 Total codes: ${q.stats.get().done}\n\nTokens added? Reply to this message with /done\nOr paste your own message with /done at the end.\nCode didn't work? Write the reason with /undone at the end.\n\n/pending shows who is still waiting.`);
 }
 
 async function checkJoin(id) {

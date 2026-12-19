@@ -200,3 +200,21 @@ test('pasted message with /done goes to the owner of the code, word for word', a
   assert.deepEqual([toUser.to, toUser.text, toUser.codes], [20, text, ['UVI0QD']]);
   assert.match(toAdmin.text, /5B tokens/);
 });
+
+test('/undone sends the reason and lets them send a new code', async () => {
+  const code = await getCode();
+  members.add(60);
+  await msg(60, code); await tap(60);
+  await msg(60, 'BAD111');
+  const say1 = async text => { queue.push({ update_id: uid++, message: { chat: { id: 1, type: 'private' }, from: { id: 1 }, text } }); await sleep(400); };
+  let n = sent.length;
+  await say1('Muse code reached the limit 😔\nMuse Code: BAD111\n/undone');
+  let r = sent.slice(n);
+  assert.equal(r[0].to, 60); assert.match(r[0].text, /^Muse code reached the limit 😔[\s\S]*Paste a new Muse invite code/);
+  assert.match(r[1].text, /Undone/);
+  assert.match(await msg(60, 'GOOD22'), /All done/);
+  n = sent.length;
+  await say1('/done GOOD22');
+  await say1('nope\nMuse Code: GOOD22\n/undone');
+  assert.match(sent.at(-1).text, /already marked \/done/);
+});
